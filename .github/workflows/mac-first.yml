@@ -1,0 +1,25 @@
+# Opens Full power for the very first time on fresh Macs and times each step.
+name: First opening on a Mac
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
+defaults: { run: { shell: bash } }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: Fazzie-10/yarnam, ssh-key: "${{ secrets.YARNAM_READ_KEY }}", persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci && npm run build && node scripts/get-model.mjs && node scripts/get-full.mjs arm64
+      - run: npm ci && npm run build && npx electron-builder --mac dir --arm64 --publish never --config full.config.cjs
+        working-directory: desktop
+      - working-directory: desktop
+        run: |
+          mkdir -p /tmp/first && cp -R release-full/mac-arm64/Yarnam.app /tmp/first/; A=/tmp/first/Yarnam.app/Contents/MacOS/Yarnam
+          for i in 1 2; do echo "TIME $i"; node test/talk.mjs "$A" pictures/$i || echo "TRY FAILED $i"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "first-${{ matrix.n }}", path: desktop/pictures, retention-days: 3 }
