@@ -1,0 +1,24 @@
+# Publishes the Windows installers from a Release run whose Windows tests passed, next to the Mac installers already online.
+name: Publish Windows
+on:
+  workflow_dispatch:
+    inputs:
+      run: { description: "The Release run to take Windows from", required: true }
+      version: { required: true }
+      mac_from: { description: "The release to keep the Mac files from", required: true }
+permissions: { contents: write, actions: read }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { GH_TOKEN: "${{ github.token }}", R: "${{ github.repository }}", RUN: "${{ inputs.run }}", V: "v${{ inputs.version }}", M: "${{ inputs.mac_from }}" }
+    steps:
+      - run: |
+          [ "$(gh run view "$RUN" -R "$R" --json jobs -q '.jobs[]|select(.name=="windows").conclusion')" = success ]
+          gh run download "$RUN" -R "$R" -n windows -D all; find all -name 'Yarnam*.exe' -exec mv {} . \;
+          gh release download "$M" -R "$R" -p 'Yarnam-mac-*.dmg'; ls -l; [ "$(ls Yarnam* | wc -l)" = 4 ]
+          sha256sum Yarnam* | tee SHA256SUMS.txt
+          gh release create "$V" -R "$R" --draft --title "Yarnam ${V#v} for Windows" --notes "Windows: Full power (the bigger voice and the Yorùbá, Igbo and Hausa translator inside) and Standard (the live voice inside). Neither downloads anything after installing, and both work with no internet. Mac: still version ${M#v}, which downloads the voice once. The new Mac version is being tested."
+          gh release upload "$V" -R "$R" Yarnam* SHA256SUMS.txt
+          [ "$(gh release view "$V" -R "$R" --json assets -q '[.assets[]|select(.state=="uploaded")]|length')" = 5 ]
+          gh release edit "$V" -R "$R" --draft=false --latest
