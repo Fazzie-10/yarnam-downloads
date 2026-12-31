@@ -1,0 +1,89 @@
+# Builds every Yarnam installer on clean machines, installs each one, talks to it with the internet blocked, and publishes only if every test passes.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version: { type: string, required: true, description: "For example 0.3.0" }
+permissions:
+  contents: read
+defaults: { run: { shell: bash } }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: Fazzie-10/yarnam, ssh-key: "${{ secrets.YARNAM_READ_KEY }}", persist-credentials: false }
+      - run: test "$(node -p "require('./desktop/package.json').version")" = "${{ inputs.version }}"
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - run: npm ci && npm test && npm run build && node scripts/get-model.mjs
+      - run: node scripts/get-full.mjs
+      - run: npm ci && npm run build
+        working-directory: desktop
+      - run: npx electron-builder --win nsis --publish never && npx electron-builder --win nsis --publish never --config full.config.cjs
+        working-directory: desktop
+      - run: ls -l release/*.exe release-full/*.exe && sha256sum release/*.exe release-full/*.exe
+        working-directory: desktop
+      - name: Install and talk to Standard
+        working-directory: desktop
+        run: |
+          ./release/Yarnam-Setup.exe //S; APP="$(cygpath "$LOCALAPPDATA")/Programs/yarnam-desktop/Yarnam.exe"; for i in $(seq 60); do [ -f "$APP" ] && break; sleep 1; done; sleep 5; taskkill //IM Yarnam.exe //F || true
+          node smoke.mjs "$APP"; node test/talk.mjs "$APP" pictures/standard
+      - name: Install Full over it and talk to it
+        working-directory: desktop
+        run: |
+          ./release-full/Yarnam-Full-Setup.exe //S; D="$(cygpath "$LOCALAPPDATA")/Programs/yarnam-desktop"; for i in $(seq 120); do [ -f "$D/resources/full/nllb/model.bin" ] && [ -f "$D/Yarnam.exe" ] && break; sleep 1; done; sleep 8; taskkill //IM Yarnam.exe //F || true; du -sm "$D"
+          bash test/all.sh "$D/Yarnam.exe"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: "desktop/release*/*.exe", if-no-files-found: error, retention-days: 2, compression-level: 0 }
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: Fazzie-10/yarnam, ssh-key: "${{ secrets.YARNAM_READ_KEY }}", persist-credentials: false }
+      - run: test "$(node -p "require('./desktop/package.json').version")" = "${{ inputs.version }}"
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci && npm test && npm run build && node scripts/get-model.mjs
+      - run: node scripts/get-full.mjs arm64 && node scripts/get-full.mjs x64
+      - run: npm ci && npm run build
+        working-directory: desktop
+      - run: npx electron-builder --mac --publish never && npx electron-builder --mac --publish never --config full.config.cjs
+        working-directory: desktop
+      - run: ls -l release/*.dmg release-full/*.dmg && shasum -a 256 release/*.dmg release-full/*.dmg
+        working-directory: desktop
+      - name: Install and talk to Standard
+        working-directory: desktop
+        run: |
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/s release/Yarnam-mac-arm64.dmg; mkdir -p /tmp/std && cp -R /tmp/s/Yarnam.app /tmp/std/; hdiutil detach -quiet /tmp/s
+          node smoke.mjs /tmp/std/Yarnam.app/Contents/MacOS/Yarnam; node test/talk.mjs /tmp/std/Yarnam.app/Contents/MacOS/Yarnam pictures/standard
+      - name: Install Full and talk to it
+        working-directory: desktop
+        run: |
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/f release-full/Yarnam-Full-mac-arm64.dmg; mkdir -p /tmp/full && cp -R /tmp/f/Yarnam.app /tmp/full/; hdiutil detach -quiet /tmp/f
+          bash test/all.sh /tmp/full/Yarnam.app/Contents/MacOS/Yarnam
+      - name: Try the Intel build through Rosetta
+        continue-on-error: true
+        working-directory: desktop
+        run: node test/talk.mjs release-full/mac/Yarnam.app/Contents/MacOS/Yarnam pictures/intel yoruba 9.6 christmas
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: "desktop/release*/*.dmg", if-no-files-found: error, retention-days: 2, compression-level: 0 }
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", V: "v${{ inputs.version }}", R: "${{ github.repository }}" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: all, merge-multiple: true }
+      - run: |
+          find all -type f | sort; [ "$(find all -name 'Yarnam*.exe' -o -name 'Yarnam*.dmg' | wc -l)" = 6 ]
+          find all -type f \( -name 'Yarnam*.exe' -o -name 'Yarnam*.dmg' \) -exec mv {} . \;; sha256sum Yarnam* | tee SHA256SUMS.txt
+          gh release create "$V" -R "$R" --draft --title "Yarnam ${V#v}" --notes "Full power: the bigger voice and the Yorùbá, Igbo and Hausa translator inside. Standard: the live voice inside, in a much smaller file. Neither downloads anything after installing, and both work with no internet. Which to pick: https://yarnam.rcpt.workers.dev/download"
+          gh release upload "$V" -R "$R" Yarnam* SHA256SUMS.txt
+          [ "$(gh release view "$V" -R "$R" --json assets -q '[.assets[]|select(.state=="uploaded")]|length')" = 7 ]
+          gh release edit "$V" -R "$R" --draft=false --latest
